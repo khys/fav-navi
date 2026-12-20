@@ -1,0 +1,15 @@
+build-manual/
+build-aab/
+libs/
+tests/build/
+preview/
+*.apk
+*.aab
+*.apk.idsig
+local.properties
+.gradle/
+app/build/
+build/
+*.keystore
+*.jks
+google-services.json
