@@ -14,31 +14,49 @@ android {
         versionName "0.11"
     }
 
-    signingConfigs {
-        unified {
-            // 中央管理の統一署名鍵。鍵とパスワードはリポジトリ/Drive に出さない。
-            // 鍵が無い場合は勝手に代替鍵を作らず、ビルドを止める。
-            def ksPath = System.getenv("MUSE_UNIFIED_KS")
-                    ?: "${System.getProperty('user.home')}/workspace/signing/muse-unified.keystore"
-            def pwPath = System.getenv("MUSE_UNIFIED_PW_FILE")
-                    ?: "${System.getProperty('user.home')}/workspace/signing/.keystore-password"
-            if (!file(ksPath).exists() || !file(pwPath).exists()) {
+    // 中央管理の統一署名鍵。鍵とパスワードはリポジトリ/Drive に出さない。
+    // release は統一鍵必須（無ければビルドを止める）。
+    // debug は鍵があれば統一鍵、無ければ標準のデバッグ鍵で通す
+    // （鍵を置かない環境でのビルド確認用。署名が違うため、
+    //  統一鍵署名のインストール済みアプリへの上書きはできない）。
+    def ksPath = System.getenv("MUSE_UNIFIED_KS")
+            ?: "${System.getProperty('user.home')}/workspace/signing/muse-unified.keystore"
+    def pwPath = System.getenv("MUSE_UNIFIED_PW_FILE")
+            ?: "${System.getProperty('user.home')}/workspace/signing/.keystore-password"
+    def hasUnifiedKey = file(ksPath).exists() && file(pwPath).exists()
+    if (!hasUnifiedKey) {
+        // assemble 経由など、release タスクが間接的に入る場合も止める
+        gradle.taskGraph.whenReady { graph ->
+            if (graph.allTasks.any { it.name.contains("Release") }) {
                 throw new GradleException("unified signing key not found: ${ksPath}")
             }
-            storeFile file(ksPath)
-            storePassword file(pwPath).text.readLines()[0]
-            keyAlias "muse"
-            keyPassword file(pwPath).text.readLines()[0]
+        }
+    }
+
+    signingConfigs {
+        if (hasUnifiedKey) {
+            unified {
+                storeFile file(ksPath)
+                storePassword file(pwPath).text.readLines()[0]
+                keyAlias "muse"
+                keyPassword file(pwPath).text.readLines()[0]
+            }
         }
     }
 
     buildTypes {
         release {
-            signingConfig signingConfigs.unified
+            if (hasUnifiedKey) {
+                signingConfig signingConfigs.unified
+            }
+            // 鍵が無い release は上の taskGraph チェックで止める（未署名で出さない）
             minifyEnabled false
         }
         debug {
-            signingConfig signingConfigs.unified
+            if (hasUnifiedKey) {
+                signingConfig signingConfigs.unified
+            }
+            // 鍵が無い場合は signingConfig を指定せず、標準のデバッグ鍵を使う
         }
     }
 
