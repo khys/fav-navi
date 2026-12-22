@@ -1,6 +1,16 @@
 plugins { id "com.android.application" }
 
 // versionCode 11 / versionName 0.11 — AndroidManifest のコメントと合わせて変更すること
+
+// Release signing is opt-in via environment variables so that local and
+// pull-request builds work without the key. CI sets all three variables
+// (and fails before Gradle if the secrets are missing); the key password
+// is the same as the store password for the unified key.
+def keystorePath = System.getenv("KEYSTORE_PATH")
+def keystorePassword = System.getenv("KEYSTORE_PASSWORD")
+def signingKeyAlias = System.getenv("KEY_ALIAS") ?: "muse"
+def hasReleaseKey = keystorePath && keystorePassword
+
 android {
     namespace "io.github.khys.favnavi"
     compileSdk 36
@@ -14,49 +24,23 @@ android {
         versionName "0.11"
     }
 
-    // 中央管理の統一署名鍵。鍵とパスワードはリポジトリ/Drive に出さない。
-    // release は統一鍵必須（無ければビルドを止める）。
-    // debug は鍵があれば統一鍵、無ければ標準のデバッグ鍵で通す
-    // （鍵を置かない環境でのビルド確認用。署名が違うため、
-    //  統一鍵署名のインストール済みアプリへの上書きはできない）。
-    def ksPath = System.getenv("MUSE_UNIFIED_KS")
-            ?: "${System.getProperty('user.home')}/workspace/signing/muse-unified.keystore"
-    def pwPath = System.getenv("MUSE_UNIFIED_PW_FILE")
-            ?: "${System.getProperty('user.home')}/workspace/signing/.keystore-password"
-    def hasUnifiedKey = file(ksPath).exists() && file(pwPath).exists()
-    if (!hasUnifiedKey) {
-        // assemble 経由など、release タスクが間接的に入る場合も止める
-        gradle.taskGraph.whenReady { graph ->
-            if (graph.allTasks.any { it.name.contains("Release") }) {
-                throw new GradleException("unified signing key not found: ${ksPath}")
-            }
-        }
-    }
-
     signingConfigs {
-        if (hasUnifiedKey) {
-            unified {
-                storeFile file(ksPath)
-                storePassword file(pwPath).text.readLines()[0]
-                keyAlias "muse"
-                keyPassword file(pwPath).text.readLines()[0]
+        release {
+            if (hasReleaseKey) {
+                storeFile file(keystorePath)
+                storePassword keystorePassword
+                keyAlias signingKeyAlias
+                keyPassword keystorePassword
             }
         }
     }
 
     buildTypes {
         release {
-            if (hasUnifiedKey) {
-                signingConfig signingConfigs.unified
+            if (hasReleaseKey) {
+                signingConfig signingConfigs.release
             }
-            // 鍵が無い release は上の taskGraph チェックで止める（未署名で出さない）
             minifyEnabled false
-        }
-        debug {
-            if (hasUnifiedKey) {
-                signingConfig signingConfigs.unified
-            }
-            // 鍵が無い場合は signingConfig を指定せず、標準のデバッグ鍵を使う
         }
     }
 
@@ -69,4 +53,16 @@ android {
 dependencies {
     implementation "androidx.car.app:app:1.8.0"
     implementation "androidx.car.app:app-projected:1.8.0"
+    // Car App Library の POM は古い最低版しか宣言しないため、
+    // tools/fetch-deps.py（手作業ビルド）と同じ現代版を明示する
+    implementation "androidx.core:core:1.15.0"
+    implementation "androidx.activity:activity:1.9.3"
+    implementation "androidx.lifecycle:lifecycle-common:2.8.7"
+    implementation "androidx.lifecycle:lifecycle-runtime:2.8.7"
+    implementation "androidx.lifecycle:lifecycle-viewmodel:2.8.7"
+    implementation "androidx.lifecycle:lifecycle-livedata-core:2.8.7"
+    implementation "androidx.savedstate:savedstate:1.2.1"
+    implementation "androidx.collection:collection:1.4.4"
+    implementation "androidx.concurrent:concurrent-futures:1.2.0"
+    implementation "androidx.tracing:tracing:1.2.0"
 }
