@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- versionCode 11 / versionName 0.11 — keep in sync with app/build.gradle -->
+<!-- versionCode 22 / versionName 0.22 — keep in sync with app/build.gradle -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.khys.favnavi">
 
@@ -41,6 +41,7 @@
             <!-- Googleマップ等から「共有」で店名・住所を受け取る -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>

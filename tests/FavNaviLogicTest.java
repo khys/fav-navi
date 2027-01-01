@@ -1,7 +1,9 @@
+import io.github.khys.favnavi.CarPaging;
 import io.github.khys.favnavi.CoordParser;
 import io.github.khys.favnavi.FavPlace;
 import io.github.khys.favnavi.NaviLauncher;
 import io.github.khys.favnavi.PlaceJson;
+import io.github.khys.favnavi.PlaceSearch;
 import io.github.khys.favnavi.ReportSender;
 import io.github.khys.favnavi.Settings;
 import io.github.khys.favnavi.ShortUrlResolver;
@@ -161,6 +163,44 @@ public final class FavNaviLogicTest {
                         && !ShortUrlResolver.isShortMapsUrl(canonical)
                         && !ShortUrlResolver.isShortMapsUrl(null));
 
+        // Real resolved short-URL shape (captured 2026-12-24): the
+        // redirect target has NO coordinates, only /place/〒postal
+        // address name. Registration must split name from address and
+        // search by address+name instead of stuffing both into the
+        // display name.
+        String resolved = "https://www.google.com/maps/place/"
+                + "%E3%80%92100-0000+%E6%9D%B1%E4%BA%AC%E9%83%BD%E3%82%B5%E3%83%B3"
+                + "%E3%83%97%E3%83%AB%E5%8C%BA%E4%B8%AD%E5%A4%AE%EF%BC%91%E4%B8%81"
+                + "%E7%9B%AE%EF%BC%92%EF%BC%93%E2%88%92%EF%BC%92%EF%BC%95+"
+                + "%E3%82%B9%E3%83%BC%E3%83%91%E3%83%BC%E3%83%9E%E3%83%BC"
+                + "%E3%82%B1%E3%83%83%E3%83%88%E3%82%B5%E3%83%B3%E3%83%97%E3%83%AB"
+                + "%E4%B8%AD%E5%A4%AE%E5%BA%97"
+                + "/data=!4m2!3m1!1s0x0000000000000000:0x0000000000000000!18m1!1e1";
+        check("resolved short url has no coords",
+                CoordParser.parse(resolved) == null);
+        String[] parts = CoordParser.splitPlaceSegment(
+                CoordParser.placeSegmentFromUrl(resolved));
+        check("resolved segment name split: " + parts[0],
+                parts[0].equals("スーパーマーケットサンプル中央店"));
+        check("resolved segment address split: " + parts[1],
+                parts[1].contains("東京都サンプル区中央"));
+        check("resolved segment query keeps address+name",
+                parts[2].contains("東京都サンプル区中央")
+                        && parts[2].contains("スーパーマーケットサンプル中央店"));
+        check("place name from resolved url is shop only",
+                CoordParser.placeNameFromUrl(resolved)
+                        .equals("スーパーマーケットサンプル中央店"));
+        check("plain place segment", CoordParser.splitPlaceSegment("東京駅")[0]
+                .equals("東京駅"));
+        check("extract url trims trailing bracket",
+                "https://maps.app.goo.gl/abc123".equals(CoordParser.extractUrl(
+                        "店名（https://maps.app.goo.gl/abc123）")));
+        check("guess name from maps share with address line",
+                "スーパーマーケットサンプル中央店".equals(CoordParser.guessName(
+                        "スーパーマーケットサンプル中央店\n"
+                                + "〒100-0000 東京都サンプル区中央1丁目23−25\n"
+                                + "https://maps.app.goo.gl/example123")));
+
         // Report payload: typed fields, escaping, expiry, body cap.
         String payload = ReportSender.buildPayload(
                 "io.github.khys.favnavi", "よく行く店ナビ", "0.9", 9,
@@ -180,6 +220,103 @@ public final class FavNaviLogicTest {
         check("report trimBody cap",
                 ReportSender.trimBody("x".repeat(700000)).length() <= 600000);
         check("report configured", ReportSender.configured());
+
+        // Car paging: action strip allows one custom-title action, so
+        // paging rows must fit inside the host row limit.
+        check("paging max custom-title actions is 1",
+                CarPaging.MAX_CUSTOM_TITLE_ACTIONS == 1);
+        CarPaging single = CarPaging.plan(5, 6, 0);
+        check("paging single page", single.pageCount == 1
+                && !single.hasPrev && !single.hasNext
+                && single.rowCount() == 5);
+        CarPaging first = CarPaging.plan(19, 6, 0);
+        check("paging first page reserves rows", first.pageSize == 4
+                && first.pageCount == 5 && !first.hasPrev && first.hasNext
+                && first.rowCount() <= 6);
+        CarPaging mid = CarPaging.plan(19, 6, 2);
+        check("paging middle page rows within limit", mid.hasPrev
+                && mid.hasNext && mid.rowCount() <= 6
+                && mid.from == 8 && mid.to == 12);
+        CarPaging last = CarPaging.plan(19, 6, 99);
+        check("paging clamps to last page", last.safePage == 4
+                && last.hasPrev && !last.hasNext && last.to == 19
+                && last.rowCount() <= 6);
+        CarPaging exact = CarPaging.plan(6, 6, 0);
+        check("paging exact fit no paging rows", exact.pageCount == 1
+                && exact.rowCount() == 6);
+        CarPaging over = CarPaging.plan(7, 6, 1);
+        check("paging just over limit", over.pageCount == 2
+                && over.rowCount() <= 6 && over.to == 7);
+
+
+        // Nominatim fallback parsing (response shape as measured
+        // 2026-12-26, values replaced with dummies) and duplicate
+        // detection.
+        String nominatim = "[{\"place_id\":123456789,\"lat\":\"35.6802000\","
+                + "\"lon\":\"139.7603000\",\"name\":\"サンプルモール\","
+                + "\"display_name\":\"サンプルモール, 中央通り, 中央三丁目, "
+                + "中央, サンプル区, 東京, 100-0000, 日本\"}]";
+        java.util.List<PlaceSearch.Candidate> osm =
+                PlaceSearch.parseNominatim(nominatim);
+        check("nominatim parse count", osm.size() == 1);
+        check("nominatim parse name", "サンプルモール".equals(osm.get(0).name));
+        check("nominatim parse coords",
+                Math.abs(osm.get(0).lat - 35.6802000) < 1e-9
+                        && Math.abs(osm.get(0).lon - 139.7603000) < 1e-9);
+        check("nominatim parse empty",
+                PlaceSearch.parseNominatim("[]").isEmpty());
+        check("distance near zero", PlaceSearch.distanceMeters(
+                35.680000, 139.760000, 35.680200, 139.760300) < 100.0);
+        check("distance far", PlaceSearch.distanceMeters(
+                35.680000, 139.760000, 34.693700, 135.502300) > 10000.0);
+        java.util.List<FavPlace> existing = java.util.Collections.singletonList(
+                new FavPlace("サンプルモール中央", "", 35.680000, 139.760000));
+        check("duplicate same name", PlaceSearch.findDuplicate(
+                existing, "サンプルモール中央", 35.0, 139.0) != null);
+        check("duplicate near coords", PlaceSearch.findDuplicate(
+                existing, "サンプルモール", 35.680200, 139.760300) != null);
+        check("no duplicate far", PlaceSearch.findDuplicate(
+                existing, "東京駅", 35.6815038, 139.766874) == null);
+
+        check("handoff Y is valid and first (default)",
+                Settings.isHandoffMethod(Settings.HANDOFF_Y)
+                        && Settings.HANDOFF_Y.equals(Settings.HANDOFF_METHODS[0]));
+        check("handoff Y label mentions Yahoo direct",
+                Settings.handoffLabel(Settings.HANDOFF_Y).contains("Yahoo"));
+        check("handoff unknown falls back label Y",
+                Settings.handoffLabel("Z").contains("Yahoo"));
+        check("geo fallback A unchanged",
+                NaviLauncher.buildGeoUri(tokyo, Settings.HANDOFF_A)
+                        .startsWith("geo:35.681504,139.766874?q="));
+        String[] routes = NaviLauncher.yahooRouteOrder();
+        check("Y routes: startActivity, pinned, then unpinned navigate",
+                routes.length == 3
+                        && NaviLauncher.ROUTE_START_ACTIVITY.equals(routes[0])
+                        && NaviLauncher.ROUTE_START_CAR_APP.equals(routes[1])
+                        && NaviLauncher.ROUTE_START_CAR_APP_UNPINNED
+                                .equals(routes[2]));
+
+        check("never close after successful navigate (v0.22 no-finish)",
+                !NaviLauncher.shouldCloseAfterLaunch(null));
+        check("keep screens open after failed launch",
+                !NaviLauncher.shouldCloseAfterLaunch("error"));
+        check("foreground mode is navigate without finish",
+                "navigate-pinned+unpinned-no-finish".equals(
+                        NaviLauncher.FOREGROUND_MODE));
+        check("Y foreground route is ACTION_NAVIGATE geo-q coords-only",
+                NaviLauncher.ROUTE_START_CAR_APP.contains("ACTION_NAVIGATE")
+                        && NaviLauncher.ROUTE_START_CAR_APP
+                                .contains("geo-q-coords-only")
+                        && NaviLauncher.ROUTE_START_CAR_APP_UNPINNED
+                                .contains("geo-q-coords-only")
+                        && NaviLauncher.buildCarNavigateGeoUri(tokyo)
+                                .equals("geo:0,0?q=35.681504,139.766874"));
+        check("Yahoo package pinned for navigate delivery",
+                "jp.co.yahoo.android.apps.navi".equals(
+                        NaviLauncher.YAHOO_PACKAGE));
+        check("launch guard delay is short but non-zero",
+                NaviLauncher.LAUNCH_GUARD_RELEASE_DELAY_MS >= 500
+                        && NaviLauncher.LAUNCH_GUARD_RELEASE_DELAY_MS <= 2000);
 
         System.out.println(failures == 0 ? "ALL PASS" : failures + " FAILURES");
         if (failures > 0) {

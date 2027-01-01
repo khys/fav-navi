@@ -20,12 +20,12 @@ import java.util.Locale;
  * (yjcarnavi://navi/select?lat=..&lon=..&name=..), which opens its
  * route-selection screen on the phone.
  *
- * Car-screen taps use the official Android for Cars handoff:
- * CarContext.startCarApp(ACTION_NAVIGATE, geo:lat,lng?q=lat,lng(name)).
- * The receiving app cannot be specified; the host delivers it to the
- * most recently launched navigation app on the car screen. (Firing the
- * URL scheme from the car side was verified not to reach Yahoo!カーナビ
- * while Android Auto is connected.)
+ * Car-screen taps default (method Y, v0.15) to firing the Yahoo URL
+ * scheme directly from the car session. The official handoff
+ * (startCarApp ACTION_NAVIGATE geo:) was measured 2026-12-26 to be
+ * received by Google Maps, which treats coords+name as a search
+ * string, so Yahoo never got the destination. Methods A-D keep the
+ * official handoff shapes for comparison; Y falls back to A on error.
  */
 public final class NaviLauncher {
     private NaviLauncher() {
@@ -80,11 +80,172 @@ public final class NaviLauncher {
     }
 
     /**
-     * Car-screen tap: official startCarApp(ACTION_NAVIGATE) handoff.
+     * Car-screen tap. Method Y (default): Yahoo URL scheme direct.
+     * Methods A-D: official startCarApp(ACTION_NAVIGATE) handoff.
      * Returns null on success, or a short error message.
      */
     public static String launchCar(CarContext context, FavPlace place) {
         String method = Settings.handoffMethod(context);
+        if (Settings.HANDOFF_Y.equals(method)) {
+            String err = launchYahooFromCar(context, place);
+            if (err == null) {
+                return null;
+            }
+            DiagLog.log(context, "navi",
+                    "launch fallback source=車載 from=Y to=A name=" + place.name);
+        }
+        return launchOfficial(context, place,
+                Settings.HANDOFF_Y.equals(method) ? Settings.HANDOFF_A : method);
+    }
+
+    /**
+     * How long the double-tap guard stays on after a successful
+     * launch request (v0.22). We no longer finish our car session:
+     * on DHU 2026-12-27 the user observed Yahoo come to the front
+     * full-screen and then the launcher open over it, i.e. our
+     * finishCarApp() (v0.20/v0.21, 1.5s after handoff) was
+     * interrupting the host's foreground switch. Before that
+     * (v0.19) Yahoo stayed open on the left. So v0.22 only fires
+     * the foregrounding requests and stays alive in the
+     * background like a normal POI app; the guard just prevents
+     * an accidental second tap re-firing the handoff.
+     */
+    public static final long LAUNCH_GUARD_RELEASE_DELAY_MS = 1000L;
+
+    /**
+     * Foregrounding mode since v0.22: pinned + unpinned
+     * ACTION_NAVIGATE (coords-only since v0.21, which made the
+     * tested places reach Yahoo's route-selection screen) plus
+     * the phone-side yjcarnavi:// route, with no
+     * finishCarApp() afterwards.
+     */
+    public static final String FOREGROUND_MODE =
+            "navigate-pinned+unpinned-no-finish";
+
+    /** Never close our session after handoff (v0.22). */
+    public static boolean shouldCloseAfterLaunch(String launchError) {
+        return false;
+    }
+
+    /** Route identifiers for method Y, in attempt order. */
+    public static final String ROUTE_START_ACTIVITY = "startActivity/yjcarnavi";
+    public static final String ROUTE_START_CAR_APP =
+            "startCarApp/ACTION_NAVIGATE/geo-q-coords-only/yahoo-pinned";
+    public static final String ROUTE_START_CAR_APP_UNPINNED =
+            "startCarApp/ACTION_NAVIGATE/geo-q-coords-only/unpinned";
+
+    /**
+     * geo: URI for the car-side ACTION_NAVIGATE routes in method Y.
+     * Coordinates only, no place name (v0.21): on DHU 2026-12-27 the
+     * coords+name search shape (geo:0,0?q=lat,lng(name)) produced a
+     * candidate card for one place but nothing for another, as if
+     * Yahoo's POI search did not match it. Dropping the name should
+     * make Yahoo drop a pin at the coordinates instead. The phone
+     * route (yjcarnavi://, name included, proven) is unchanged.
+     */
+    public static String buildCarNavigateGeoUri(FavPlace place) {
+        return String.format(Locale.US, "geo:0,0?q=%f,%f",
+                place.lat, place.lon);
+    }
+
+    /** Yahoo!カーナビ package, for explicit navigate delivery. */
+    public static final String YAHOO_PACKAGE =
+            "jp.co.yahoo.android.apps.navi";
+
+    /**
+     * Method Y attempt order. Plain startActivity first: it is the
+     * route proven on the phone, and if Yahoo foregrounds there its
+     * car session can take the car display. The car-session route
+     * (startCarApp ACTION_VIEW) was measured 2026-12-26 on DHU to be
+     * stopped by a Permission Denial for the car virtual display
+     * (launchDisplayId) while returning normally (START result 0), so
+     * a normal return from either route does NOT prove Yahoo came to
+     * the front. Both routes are therefore always attempted; firing
+     * the same yjcarnavi://navi/select destination twice just
+     * re-selects the same destination, so there is no double-entry
+     * side effect to avoid. Only if both throw does Y fall back to
+     * the official handoff (method A).
+     */
+    public static String[] yahooRouteOrder() {
+        return new String[]{ROUTE_START_ACTIVITY, ROUTE_START_CAR_APP,
+                ROUTE_START_CAR_APP_UNPINNED};
+    }
+
+    private static String launchYahooFromCar(CarContext context, FavPlace place) {
+        String url = buildUrl(place);
+        String time = new SimpleDateFormat("MM/dd HH:mm:ss", Locale.JAPAN)
+                .format(new Date());
+        DiagLog.log(context, "navi", "launch attempt source=車載"
+                + " method=yjcarnavi-url-scheme handoff=Y name=" + place.name
+                + " routes=startActivity,startCarApp-navigate-pinned,unpinned");
+        int returned = 0;
+        RuntimeException lastError = null;
+        for (String route : yahooRouteOrder()) {
+            DiagLog.log(context, "navi", "launch route attempt source=車載"
+                    + " method=" + route + " handoff=Y name=" + place.name);
+            try {
+                if (ROUTE_START_ACTIVITY.equals(route)) {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    context.startActivity(intent);
+                } else {
+                    // Documented foregrounding route: startCarApp
+                    // supports ACTION_NAVIGATE. Pinned first so the
+                    // destination certainly reaches Yahoo; unpinned
+                    // second (v0.20) because the pinned request did
+                    // not foreground Yahoo on DHU ("No corresponding
+                    // nav client source"), while an unpinned request
+                    // asks the host to foreground its chosen nav app.
+                    // FavScreen does not finish afterwards (v0.22):
+                    // finishing interrupted the foreground switch.
+                    String geo = buildCarNavigateGeoUri(place);
+                    boolean pinned = ROUTE_START_CAR_APP.equals(route);
+                    Intent nav = new Intent(CarContext.ACTION_NAVIGATE,
+                            Uri.parse(geo));
+                    if (pinned) {
+                        nav.setPackage(YAHOO_PACKAGE);
+                    }
+                    DiagLog.log(context, "navi",
+                            "launch foreground attempt source=車載"
+                                    + " method=" + route
+                                    + " package="
+                                    + (pinned ? YAHOO_PACKAGE : "unpinned")
+                                    + " geo=" + geo + " geoShape=coords-only"
+                                    + " name=" + place.name
+                                    + " atMs=" + System.currentTimeMillis());
+                    context.startCarApp(nav);
+                }
+                returned++;
+                // Normal return is not proof of foregrounding (see
+                // yahooRouteOrder), so log it as unverified and still
+                // attempt the next route.
+                DiagLog.log(context, "navi", "launch route returned source=車載"
+                        + " method=" + route + " handoff=Y name=" + place.name
+                        + " foreground=unverified");
+            } catch (RuntimeException e) {
+                lastError = e;
+                DiagLog.log(context, "navi", "launch route FAILED source=車載"
+                        + " method=" + route + " handoff=Y name=" + place.name
+                        + " exception=" + e.getClass().getName()
+                        + " message=" + e.getMessage());
+            }
+        }
+        DiagLog.log(context, "navi", "launch routes done source=車載"
+                + " handoff=Y name=" + place.name
+                + " returned=" + returned + "/" + yahooRouteOrder().length);
+        if (returned > 0) {
+            PlaceStore.recordLaunchLog(context, time + " 車載「" + place.name
+                    + "」→ Yahoo!カーナビ直接起動要求（方式Y・"
+                    + returned + "/" + yahooRouteOrder().length + "経路）");
+            return null;
+        }
+        return "Yahoo!カーナビ直接起動に失敗（"
+                + (lastError == null ? "不明"
+                        : lastError.getClass().getSimpleName()) + "）";
+    }
+
+    private static String launchOfficial(CarContext context, FavPlace place,
+            String method) {
         String geo = buildGeoUri(place, method);
         Intent intent = new Intent(CarContext.ACTION_NAVIGATE, Uri.parse(geo));
         String time = new SimpleDateFormat("MM/dd HH:mm:ss", Locale.JAPAN)

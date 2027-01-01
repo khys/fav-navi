@@ -1,7 +1,6 @@
 package io.github.khys.favnavi;
 
 import androidx.car.app.CarContext;
-import androidx.car.app.CarToast;
 import androidx.car.app.Screen;
 import androidx.car.app.constraints.ConstraintManager;
 import androidx.car.app.model.Action;
@@ -61,10 +60,11 @@ public final class CategoryScreen extends Screen {
         }
 
         int limit = contentLimit(context);
-        int pageCount = (labels.size() + limit - 1) / limit;
-        int safePage = Math.min(page, pageCount - 1);
-        int from = safePage * limit;
-        int to = Math.min(from + limit, labels.size());
+        CarPaging paging = CarPaging.plan(labels.size(), limit, page);
+        int pageCount = paging.pageCount;
+        int safePage = paging.safePage;
+        int from = paging.from;
+        int to = paging.to;
 
         ItemList.Builder list = new ItemList.Builder();
         for (int i = from; i < to; i++) {
@@ -82,6 +82,31 @@ public final class CategoryScreen extends Screen {
                     })
                     .build());
         }
+        // Paging lives in rows: a ListTemplate action strip allows only
+        // one custom-title action (see CarPaging).
+        if (paging.hasPrev) {
+            list.addItem(new Row.Builder()
+                    .setTitle("前へ（" + safePage + "/" + pageCount + "）")
+                    .setBrowsable(true)
+                    .setOnClickListener(() -> {
+                        DiagLog.log(context, "car",
+                                "CategoryScreen paging 前へ from page=" + safePage);
+                        getScreenManager().pop();
+                    })
+                    .build());
+        }
+        if (paging.hasNext) {
+            list.addItem(new Row.Builder()
+                    .setTitle("次へ（" + (safePage + 2) + "/" + pageCount + "）")
+                    .setBrowsable(true)
+                    .setOnClickListener(() -> {
+                        DiagLog.log(context, "car",
+                                "CategoryScreen paging 次へ from page=" + safePage);
+                        getScreenManager().push(
+                                new CategoryScreen(context, safePage + 1));
+                    })
+                    .build());
+        }
 
         String title = pageCount > 1
                 ? "よく行く店（" + (safePage + 1) + "/" + pageCount + "）"
@@ -95,51 +120,14 @@ public final class CategoryScreen extends Screen {
                 .setHeaderAction(Action.APP_ICON)
                 .setSingleList(list.build());
         ActionStrip.Builder strip = new ActionStrip.Builder();
-        int buttons = 0;
-        if (safePage > 0) {
-            strip.addAction(new Action.Builder()
-                    .setTitle("前へ")
-                    .setOnClickListener(() -> {
-                        DiagLog.log(context, "car",
-                                "CategoryScreen paging 前へ from page=" + safePage);
-                        getScreenManager().pop();
-                    })
-                    .build());
-            buttons++;
-        }
-        if (safePage + 1 < pageCount) {
-            strip.addAction(new Action.Builder()
-                    .setTitle("次へ")
-                    .setOnClickListener(() -> {
-                        DiagLog.log(context, "car",
-                                "CategoryScreen paging 次へ from page=" + safePage);
-                        getScreenManager().push(
-                                new CategoryScreen(context, safePage + 1));
-                    })
-                    .build());
-            buttons++;
-        }
-        if (buttons < 2) {
-            strip.addAction(new Action.Builder()
-                    .setTitle("更新テスト")
-                    .setOnClickListener(() -> {
-                        DiagLog.log(context, "car",
-                                "CategoryScreen open ProbeScreen");
-                        getScreenManager().push(new ProbeScreen(context));
-                    })
-                    .build());
-            buttons++;
-        }
-        if (buttons < 2) {
-            strip.addAction(new Action.Builder()
-                    .setTitle("記録")
-                    .setOnClickListener(() -> CarToast.makeText(context,
-                            DiagLog.recordMarker(context,
-                                    "CategoryScreen(page=" + safePage + ")",
-                                    ConstraintManager.CONTENT_LIMIT_TYPE_LIST),
-                            CarToast.LENGTH_LONG).show())
-                    .build());
-        }
+        strip.addAction(new Action.Builder()
+                .setTitle("更新テスト")
+                .setOnClickListener(() -> {
+                    DiagLog.log(context, "car",
+                            "CategoryScreen open ProbeScreen");
+                    getScreenManager().push(new ProbeScreen(context));
+                })
+                .build());
         builder.setActionStrip(strip.build());
         return builder.build();
     }

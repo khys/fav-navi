@@ -648,53 +648,115 @@ public final class MainActivity extends Activity {
     // ------------------------------------------------------------ register
 
     private void handleShareIntent(Intent intent) {
-        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) {
+        if (intent == null) {
             return;
         }
-        String shared = intent.getStringExtra(Intent.EXTRA_TEXT);
+        String action = intent.getAction();
+        if (!Intent.ACTION_SEND.equals(action)
+                && !Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            return;
+        }
+        // Maps may put the text in EXTRA_TEXT as a CharSequence, the
+        // place name in EXTRA_SUBJECT, or (rarely) only in ClipData.
+        CharSequence textCs = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        String shared = textCs != null ? textCs.toString() : null;
+        CharSequence subjectCs = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT);
+        String subject = subjectCs != null ? subjectCs.toString().trim() : "";
+        if ((shared == null || shared.trim().isEmpty())
+                && intent.getClipData() != null
+                && intent.getClipData().getItemCount() > 0) {
+            CharSequence clip = intent.getClipData().getItemAt(0)
+                    .coerceToText(this);
+            if (clip != null) {
+                shared = clip.toString();
+            }
+        }
+        DiagLog.log(this, "phone", "share received: action=" + action
+                + " type=" + intent.getType()
+                + " chars=" + (shared != null ? shared.length() : -1)
+                + " hasSubject=" + !subject.isEmpty());
         if (shared == null || shared.trim().isEmpty()) {
-            DiagLog.log(this, "phone", "share received: empty EXTRA_TEXT");
-            Toast.makeText(this, "共有された内容が空でした。"
-                    + "Googleマップで店を開いて、もう一度「共有」してください",
-                    Toast.LENGTH_LONG).show();
+            if (!subject.isEmpty()) {
+                nameInput.setText(subject);
+                searchInput.setText(subject);
+                Toast.makeText(this, "共有を受け取りました。候補を検索します",
+                        Toast.LENGTH_SHORT).show();
+                searchCandidates(subject);
+            } else {
+                Toast.makeText(this, "共有された内容が空でした。"
+                        + "Googleマップで店を開いて、もう一度「共有」してください",
+                        Toast.LENGTH_LONG).show();
+            }
             return;
         }
         String url = CoordParser.extractUrl(shared);
-        DiagLog.log(this, "phone", "share received: chars=" + shared.length()
-                + " hasUrl=" + (url != null)
-                + " shortUrl=" + ShortUrlResolver.isShortMapsUrl(url));
-        if (ShortUrlResolver.isShortMapsUrl(url)) {
-            resolveShortUrl(url, CoordParser.guessName(shared));
-            return;
-        }
         String guessed = CoordParser.guessName(shared);
-        if (guessed.isEmpty() && url != null) {
-            guessed = CoordParser.placeNameFromUrl(url);
+        if (guessed.isEmpty()) {
+            guessed = subject;
+        }
+        DiagLog.log(this, "phone", "share parsed: hasUrl=" + (url != null)
+                + " shortUrl=" + ShortUrlResolver.isShortMapsUrl(url)
+                + " hasName=" + !guessed.isEmpty());
+        if (ShortUrlResolver.isShortMapsUrl(url)) {
+            resolveShortUrl(url, guessed);
+            return;
         }
         double[] coords = CoordParser.parse(shared);
         if (coords != null) {
-            pasteInput.setText(shared.trim());
-        }
-        if (!guessed.isEmpty()) {
-            nameInput.setText(guessed);
-            searchInput.setText(guessed);
-            if (coords == null) {
-                searchCandidates();
-            } else {
-                Toast.makeText(this, "共有を受け取りました。"
-                        + "下の「貼り付けたURL・座標から登録」を押してください",
-                        Toast.LENGTH_LONG).show();
+            pasteInput.setText(url != null ? url : shared.trim());
+            String name = !guessed.isEmpty() ? guessed
+                    : CoordParser.placeNameFromUrl(url);
+            if (!name.isEmpty()) {
+                nameInput.setText(name);
             }
-        } else if (coords == null) {
+            confirmRegister(name, "", coords);
+            return;
+        }
+        // No coordinates: a Maps /place/ URL still carries name+address.
+        String[] parts = CoordParser.splitPlaceSegment(
+                CoordParser.placeSegmentFromUrl(url));
+        String query = !parts[2].isEmpty() ? parts[2] : guessed;
+        String name = !guessed.isEmpty() ? guessed : parts[0];
+        if (!query.isEmpty()) {
+            if (!name.isEmpty()) {
+                nameInput.setText(name);
+            }
+            searchInput.setText(query);
+            Toast.makeText(this, "共有を受け取りました。候補を検索します",
+                    Toast.LENGTH_SHORT).show();
+            searchCandidates(query);
+        } else {
+            pasteInput.setText(shared.trim());
             Toast.makeText(this, "共有内容から店名も場所も読み取れませんでした。"
-                    + "店名を入力して検索するか、URLを貼り付けてください",
+                    + "貼り付け欄に入れたので、店名を入力して検索してください",
                     Toast.LENGTH_LONG).show();
         }
+    }
+
+    /** Visible confirmation so a share never looks like a no-op. */
+    private void confirmRegister(String name, String address, double[] coords) {
+        String displayName = name != null && !name.isEmpty() ? name : "目的地";
+        String message = displayName
+                + (address != null && !address.isEmpty() ? "\n" + address : "")
+                + String.format(Locale.US, "\n%.6f, %.6f", coords[0], coords[1])
+                + "\n\nこの店を登録しますか？（カテゴリは入力欄の値を使います）";
+        new AlertDialog.Builder(this)
+                .setTitle("共有を受け取りました")
+                .setMessage(message)
+                .setPositiveButton("登録する", (d, w) -> addPlace(new FavPlace(
+                        displayName, address != null ? address : "",
+                        enteredCategory(), coords[0], coords[1])))
+                .setNegativeButton("入力欄で確認", (d, w) -> Toast.makeText(this,
+                        "表示名とカテゴリを確認して、"
+                                + "「貼り付けたURL・座標から登録」を押してください",
+                        Toast.LENGTH_LONG).show())
+                .show();
     }
 
     /** Follows a maps.app.goo.gl redirect and fills name/coords from it. */
     private void resolveShortUrl(String url, String fallbackName) {
         Toast.makeText(this, "短縮URLを解決中…", Toast.LENGTH_SHORT).show();
+        pasteInput.setText(url);
         new Thread(() -> {
             String finalUrl = null;
             String error = null;
@@ -708,40 +770,54 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (resolved == null) {
                     DiagLog.log(this, "phone",
-                            "short url resolve FAILED " + failure);
-                    Toast.makeText(this, "短縮URLを解決できませんでした（"
-                            + failure + "）。通信状態を確認するか、"
-                            + "店名を入力して検索してください",
-                            Toast.LENGTH_LONG).show();
-                    return;
-                }
-                double[] coords = CoordParser.parse(resolved);
-                String name = CoordParser.placeNameFromUrl(resolved);
-                if (name.isEmpty()) {
-                    name = fallbackName;
-                }
-                DiagLog.log(this, "phone", "short url resolved coords="
-                        + (coords != null) + " name=" + !name.isEmpty());
-                if (coords == null) {
-                    if (!name.isEmpty()) {
-                        nameInput.setText(name);
-                        searchInput.setText(name);
-                        searchCandidates();
+                            "short url resolve FAILED " + failure
+                                    + " fallbackName="
+                                    + (fallbackName != null
+                                            && !fallbackName.isEmpty()));
+                    if (fallbackName != null && !fallbackName.isEmpty()) {
+                        nameInput.setText(fallbackName);
+                        searchInput.setText(fallbackName);
+                        Toast.makeText(this, "短縮URLを解決できませんでした（"
+                                + failure + "）。店名で候補を検索します",
+                                Toast.LENGTH_LONG).show();
+                        searchCandidates(fallbackName);
                     } else {
-                        Toast.makeText(this, "リンク先から場所を読み取れませんでした。"
+                        Toast.makeText(this, "短縮URLを解決できませんでした（"
+                                + failure + "）。通信状態を確認するか、"
                                 + "店名を入力して検索してください",
                                 Toast.LENGTH_LONG).show();
                     }
                     return;
                 }
+                double[] coords = CoordParser.parse(resolved);
+                // Resolved Maps URLs carry no coordinates; the /place/
+                // segment is "〒postal address name". Split it so the
+                // display name is just the shop and the search query
+                // keeps the address for an accurate geocode.
+                String[] parts = CoordParser.splitPlaceSegment(
+                        CoordParser.placeSegmentFromUrl(resolved));
+                String name = fallbackName != null && !fallbackName.isEmpty()
+                        ? fallbackName : parts[0];
+                String query = !parts[2].isEmpty() ? parts[2] : name;
+                DiagLog.log(this, "phone", "short url resolved coords="
+                        + (coords != null) + " name=" + !name.isEmpty()
+                        + " address=" + !parts[1].isEmpty());
                 pasteInput.setText(resolved);
                 if (!name.isEmpty()) {
                     nameInput.setText(name);
                 }
-                Toast.makeText(this, "場所を読み取りました。"
-                        + "表示名とカテゴリを確認して、"
-                        + "「貼り付けたURL・座標から登録」を押してください",
-                        Toast.LENGTH_LONG).show();
+                if (coords != null) {
+                    confirmRegister(name, parts[1], coords);
+                } else if (!query.isEmpty()) {
+                    searchInput.setText(query);
+                    Toast.makeText(this, "場所を読み取りました。候補を検索します",
+                            Toast.LENGTH_SHORT).show();
+                    searchCandidates(query);
+                } else {
+                    Toast.makeText(this, "リンク先から場所を読み取れませんでした。"
+                            + "店名を入力して検索してください",
+                            Toast.LENGTH_LONG).show();
+                }
             });
         }).start();
     }
@@ -751,74 +827,148 @@ public final class MainActivity extends Activity {
         if (query.isEmpty()) {
             query = nameInput.getText().toString().trim();
         }
+        searchCandidates(query);
+    }
+
+    private void searchCandidates(String query) {
         if (query.isEmpty()) {
             Toast.makeText(this, "店名か住所を入力してください", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (!Geocoder.isPresent()) {
-            Toast.makeText(this, "この端末では住所検索が使えません。"
-                    + "URL・座標の貼り付けで登録してください", Toast.LENGTH_LONG).show();
+        // Coordinates typed/pasted into the search field are already an
+        // answer; do not throw them away by searching for them as text.
+        double[] coords = CoordParser.parse(query);
+        if (coords != null) {
+            String name = nameInput.getText().toString().trim();
+            if (name.isEmpty()) {
+                name = CoordParser.placeNameFromUrl(query);
+            }
+            confirmRegister(name, "", coords);
             return;
         }
         String q = query;
         Toast.makeText(this, "検索中…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
-            List<Address> results;
-            try {
-                results = new Geocoder(this, Locale.JAPAN)
-                        .getFromLocationName(q, 8);
-            } catch (IOException e) {
-                results = null;
+            List<PlaceSearch.Candidate> found = new ArrayList<>();
+            if (Geocoder.isPresent()) {
+                try {
+                    List<Address> results = new Geocoder(this, Locale.JAPAN)
+                            .getFromLocationName(q, 8);
+                    if (results != null) {
+                        for (Address a : results) {
+                            found.add(toCandidate(q, a));
+                        }
+                    }
+                } catch (IOException ignored) {
+                    // Fall through to the shop-name search below.
+                }
             }
-            List<Address> found = results;
-            runOnUiThread(() -> showCandidates(q, found));
+            // Geocoder is address-oriented and often misses shop names
+            // (e.g. shopping-center names); fall back to OpenStreetMap search.
+            boolean osmUsed = false;
+            if (found.isEmpty()) {
+                found = PlaceSearch.searchNominatim(q);
+                osmUsed = !found.isEmpty();
+            }
+            List<PlaceSearch.Candidate> candidates = found;
+            boolean osm = osmUsed;
+            runOnUiThread(() -> showCandidates(q, candidates, osm));
         }).start();
     }
 
-    private void showCandidates(String query, List<Address> results) {
+    private PlaceSearch.Candidate toCandidate(String query, Address a) {
+        String feature = a.getFeatureName();
+        // Geocoder often returns a house-number fragment (e.g. "38")
+        // as the feature name; that is not a shop name. Fall back to
+        // the query so the candidate reads as the place searched for,
+        // with the full address underneath to tell candidates apart.
+        boolean fragment = feature == null || feature.trim().isEmpty()
+                || feature.trim().matches("[0-9０-９\\-−ー]+")
+                || feature.trim().length() <= 2;
+        String line = a.getAddressLine(0);
+        return new PlaceSearch.Candidate(fragment ? query : feature,
+                line != null ? line : "",
+                a.getLatitude(), a.getLongitude(), false);
+    }
+
+    private void showCandidates(String query,
+                                List<PlaceSearch.Candidate> results,
+                                boolean fromOsm) {
         if (results == null || results.isEmpty()) {
-            Toast.makeText(this, "候補が見つかりませんでした。住所を足して"
-                    + "もう一度検索するか、URL・座標を貼り付けてください",
-                    Toast.LENGTH_LONG).show();
+            searchFailedFallback(query);
             return;
         }
         String[] labels = new String[results.size()];
         for (int i = 0; i < results.size(); i++) {
-            Address a = results.get(i);
-            String feature = a.getFeatureName();
-            // Geocoder often returns a house-number fragment (e.g. "38")
-            // as the feature name; that is not a shop name. Fall back to
-            // the query so the candidate reads as the place searched for,
-            // with the full address underneath to tell candidates apart.
-            boolean fragment = feature == null || feature.trim().isEmpty()
-                    || feature.trim().matches("[0-9０-９\\-−ー]+")
-                    || feature.trim().length() <= 2;
-            StringBuilder sb = new StringBuilder(fragment ? query : feature);
-            String line = a.getAddressLine(0);
-            if (line != null && !line.equals(feature)) {
-                sb.append("\n").append(line);
+            PlaceSearch.Candidate c = results.get(i);
+            StringBuilder sb = new StringBuilder(
+                    c.name.isEmpty() ? query : c.name);
+            if (!c.address.isEmpty() && !c.address.equals(c.name)) {
+                sb.append("\n").append(c.address);
             }
             labels[i] = sb.toString();
         }
         new AlertDialog.Builder(this)
-                .setTitle("候補を選んで登録")
+                .setTitle(fromOsm
+                        ? "候補を選んで登録（" + PlaceSearch.ATTRIBUTION + "）"
+                        : "候補を選んで登録")
                 .setItems(labels, (d, which) -> {
-                    Address a = results.get(which);
+                    PlaceSearch.Candidate c = results.get(which);
                     String name = nameInput.getText().toString().trim();
                     if (name.isEmpty()) {
-                        String feature = a.getFeatureName();
-                        boolean fragment = feature == null
-                                || feature.trim().matches("[0-9０-９\\-−ー]+")
-                                || feature.trim().length() <= 2;
-                        name = fragment ? query : feature;
+                        name = c.name.isEmpty() ? query : c.name;
                     }
-                    String address = a.getAddressLine(0) != null
-                            ? a.getAddressLine(0) : "";
-                    addPlace(new FavPlace(name, address, enteredCategory(),
-                            a.getLatitude(), a.getLongitude()));
+                    addPlace(new FavPlace(name, c.address,
+                            enteredCategory(), c.lat, c.lon));
                 })
                 .setNegativeButton("キャンセル", null)
                 .show();
+    }
+
+    /**
+     * Search found nothing. If coordinates are already at hand (paste
+     * field) or the shop is already registered, use that instead of
+     * discarding what we know.
+     */
+    private void searchFailedFallback(String query) {
+        DiagLog.log(this, "phone", "search no candidates queryLen="
+                + query.length());
+        double[] coords = CoordParser.parse(
+                pasteInput.getText().toString().trim());
+        if (coords != null) {
+            String entered = nameInput.getText().toString().trim();
+            String name = entered.isEmpty() ? query : entered;
+            new AlertDialog.Builder(this)
+                    .setTitle("検索では見つかりませんでした")
+                    .setMessage("貼り付け欄の座標を使って登録できます。\n\n"
+                            + name + String.format(Locale.US,
+                                    "\n%.6f, %.6f", coords[0], coords[1]))
+                    .setPositiveButton("この座標で登録", (d, w) ->
+                            addPlace(new FavPlace(name, "",
+                                    enteredCategory(), coords[0], coords[1])))
+                    .setNegativeButton("キャンセル", null)
+                    .show();
+            return;
+        }
+        for (FavPlace place : PlaceStore.load(this)) {
+            if (place.name.equals(query)
+                    || place.name.equals(
+                            nameInput.getText().toString().trim())) {
+                new AlertDialog.Builder(this)
+                        .setTitle("検索では見つかりませんでした")
+                        .setMessage("「" + place.name + "」はすでに登録済みです"
+                                + String.format(Locale.US,
+                                        "（%.6f, %.6f）。",
+                                        place.lat, place.lon)
+                                + "そのまま使えます。")
+                        .setPositiveButton("OK", null)
+                        .show();
+                return;
+            }
+        }
+        Toast.makeText(this, "候補が見つかりませんでした。住所を足して"
+                + "もう一度検索するか、URL・座標を貼り付けてください",
+                Toast.LENGTH_LONG).show();
     }
 
     private void registerFromPaste() {
@@ -828,6 +978,21 @@ public final class MainActivity extends Activity {
             String url = CoordParser.extractUrl(pasted);
             if (ShortUrlResolver.isShortMapsUrl(url)) {
                 resolveShortUrl(url, CoordParser.guessName(pasted));
+            } else if (!CoordParser.placeSegmentFromUrl(url).isEmpty()) {
+                String[] parts = CoordParser.splitPlaceSegment(
+                        CoordParser.placeSegmentFromUrl(url));
+                String name = nameInput.getText().toString().trim();
+                if (name.isEmpty()) {
+                    name = parts[0];
+                }
+                if (!name.isEmpty()) {
+                    nameInput.setText(name);
+                }
+                searchInput.setText(parts[2]);
+                DiagLog.log(this, "phone", "paste maps place url -> search");
+                Toast.makeText(this, "URLから店名・住所を読み取りました。"
+                        + "候補を検索します", Toast.LENGTH_SHORT).show();
+                searchCandidates(parts[2]);
             } else {
                 Toast.makeText(this, "座標が見つかりません。"
                         + "GoogleマップのURLか「緯度, 経度」を貼り付けるか、"
@@ -850,7 +1015,30 @@ public final class MainActivity extends Activity {
     }
 
     private void addPlace(FavPlace place) {
+        addPlace(place, false);
+    }
+
+    private void addPlace(FavPlace place, boolean force) {
         List<FavPlace> places = new ArrayList<>(PlaceStore.load(this));
+        if (!force) {
+            FavPlace duplicate = PlaceSearch.findDuplicate(
+                    places, place.name, place.lat, place.lon);
+            if (duplicate != null) {
+                new AlertDialog.Builder(this)
+                        .setTitle("すでに登録済みかもしれません")
+                        .setMessage("「" + duplicate.name + "」"
+                                + String.format(Locale.US,
+                                        "（%.6f, %.6f）",
+                                        duplicate.lat, duplicate.lon)
+                                + "と同名か、100m以内の場所です。"
+                                + "それでも登録しますか？")
+                        .setPositiveButton("それでも登録",
+                                (d, w) -> addPlace(place, true))
+                        .setNegativeButton("キャンセル", null)
+                        .show();
+                return;
+            }
+        }
         places.add(place);
         PlaceStore.save(this, places);
         Toast.makeText(this, "登録しました: " + place.name, Toast.LENGTH_SHORT).show();

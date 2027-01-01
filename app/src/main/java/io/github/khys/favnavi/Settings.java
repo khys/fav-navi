@@ -11,10 +11,12 @@ import android.content.SharedPreferences;
  */
 public final class Settings {
     private static final String PREFS = "favnavi";
-    private static final String KEY_HANDOFF = "car_handoff_method";
+    private static final String KEY_HANDOFF = "car_handoff_method_v2";
     private static final String KEY_PROBE_MODE = "probe_mode";
 
-    /** geo:lat,lng?q=lat,lng(name) — the v0.4 behaviour. */
+    /** Yahoo!カーナビ URL scheme direct (default since v0.15). */
+    public static final String HANDOFF_Y = "Y";
+    /** geo:lat,lng?q=lat,lng(name) — official handoff, Google Maps took it. */
     public static final String HANDOFF_A = "A";
     /** geo:lat,lng — coordinates only. */
     public static final String HANDOFF_B = "B";
@@ -23,7 +25,7 @@ public final class Settings {
     /** geo:0,0?q=name — name search only. */
     public static final String HANDOFF_D = "D";
     public static final String[] HANDOFF_METHODS = {
-            HANDOFF_A, HANDOFF_B, HANDOFF_C, HANDOFF_D};
+            HANDOFF_Y, HANDOFF_A, HANDOFF_B, HANDOFF_C, HANDOFF_D};
 
     /** Probe: only the distance text changes each tick. */
     public static final String PROBE_DISTANCE = "distance";
@@ -55,14 +57,16 @@ public final class Settings {
             case HANDOFF_D:
                 return "D 名前検索 geo:0,0?q=名前";
             case HANDOFF_A:
+                return "A 公式連携 geo:lat,lng?q=lat,lng(名前)";
+            case HANDOFF_Y:
             default:
-                return "A 現行 geo:lat,lng?q=lat,lng(名前)";
+                return "Y Yahoo!カーナビ直接起動（既定）";
         }
     }
 
     public static String handoffMethod(Context context) {
-        String method = prefs(context).getString(KEY_HANDOFF, HANDOFF_A);
-        return isHandoffMethod(method) ? method : HANDOFF_A;
+        String method = prefs(context).getString(KEY_HANDOFF, HANDOFF_Y);
+        return isHandoffMethod(method) ? method : HANDOFF_Y;
     }
 
     public static void setHandoffMethod(Context context, String method) {

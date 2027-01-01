@@ -81,10 +81,11 @@ public final class FavScreen extends Screen {
         Location here = lastKnownLocation(context);
         boolean mapMode = here != null;
         int limit = contentLimit(context, mapMode);
-        int pageCount = (places.size() + limit - 1) / limit;
-        int safePage = Math.min(page, pageCount - 1);
-        int from = safePage * limit;
-        int to = Math.min(from + limit, places.size());
+        CarPaging paging = CarPaging.plan(places.size(), limit, page);
+        int pageCount = paging.pageCount;
+        int safePage = paging.safePage;
+        int from = paging.from;
+        int to = paging.to;
 
         ItemList.Builder list = new ItemList.Builder();
         for (int i = from; i < to; i++) {
@@ -117,12 +118,38 @@ public final class FavScreen extends Screen {
             list.addItem(row.build());
         }
 
+        // Paging lives in rows: a ListTemplate action strip allows only
+        // one custom-title action (see CarPaging).
+        if (paging.hasPrev) {
+            list.addItem(new Row.Builder()
+                    .setTitle("前へ（" + safePage + "/" + pageCount + "）")
+                    .setBrowsable(true)
+                    .setOnClickListener(() -> {
+                        DiagLog.log(context, "car",
+                                "FavScreen paging 前へ from page=" + safePage);
+                        getScreenManager().pop();
+                    })
+                    .build());
+        }
+        if (paging.hasNext) {
+            list.addItem(new Row.Builder()
+                    .setTitle("次へ（" + (safePage + 2) + "/" + pageCount + "）")
+                    .setBrowsable(true)
+                    .setOnClickListener(() -> {
+                        DiagLog.log(context, "car",
+                                "FavScreen paging 次へ from page=" + safePage);
+                        getScreenManager().push(new FavScreen(context,
+                                safePage + 1, category, fromCategories));
+                    })
+                    .build());
+        }
+
         String baseTitle = category != null ? category : "よく行く店";
         String title = pageCount > 1
                 ? baseTitle + "（" + (safePage + 1) + "/" + pageCount + "）"
                 : baseTitle;
         Action headerAction = fromCategories ? Action.BACK : Action.APP_ICON;
-        ActionStrip strip = pagingStrip(safePage, pageCount, mapMode);
+        ActionStrip strip = probeStrip();
         DiagLog.log(context, "car", "FavScreen template="
                 + (mapMode ? "PlaceListMapTemplate" : "ListTemplate")
                 + " rows=" + (to - from) + "/" + places.size()
@@ -161,69 +188,61 @@ public final class FavScreen extends Screen {
         return builder.build();
     }
 
+    private boolean launchInProgress;
+
     private void openInYahooNavi(FavPlace place) {
         CarContext context = getCarContext();
+        if (launchInProgress) {
+            DiagLog.log(context, "car", "FavScreen row tap ignored"
+                    + " (launch in progress) name=" + place.name);
+            return;
+        }
         DiagLog.log(context, "car", "FavScreen row tap name=" + place.name
                 + " category=" + place.displayCategory() + " page=" + page);
         String error = NaviLauncher.launchCar(context, place);
         if (error != null) {
             CarToast.makeText(context, error, CarToast.LENGTH_LONG).show();
-        } else {
-            CarToast.makeText(context, "ナビを開きます: " + place.name,
-                    CarToast.LENGTH_SHORT).show();
+            return;
         }
+        launchInProgress = true;
+        CarToast.makeText(context, "ナビを開きます: " + place.name,
+                CarToast.LENGTH_SHORT).show();
+        // v0.22: pinned + unpinned ACTION_NAVIGATE (coords-only)
+        // and the phone-side yjcarnavi:// route already fired in
+        // launchCar. Do NOT finish our session afterwards: on DHU
+        // 2026-12-27 Yahoo came to the front full-screen and then
+        // the launcher opened over it, i.e. finishCarApp() was
+        // interrupting the host's foreground switch. Stay alive
+        // in the background; only release the double-tap guard.
+        DiagLog.log(context, "car", "FavScreen foreground mode="
+                + NaviLauncher.FOREGROUND_MODE + " name=" + place.name
+                + " guardReleaseDelayMs="
+                + NaviLauncher.LAUNCH_GUARD_RELEASE_DELAY_MS
+                + " atMs=" + System.currentTimeMillis());
+        new android.os.Handler(android.os.Looper.getMainLooper())
+                .postDelayed(() -> {
+                    launchInProgress = false;
+                    DiagLog.log(context, "car",
+                            "FavScreen launch guard released"
+                                    + " mode=" + NaviLauncher.FOREGROUND_MODE
+                                    + " name=" + place.name
+                                    + " atMs=" + System.currentTimeMillis());
+                }, NaviLauncher.LAUNCH_GUARD_RELEASE_DELAY_MS);
     }
 
-    private ActionStrip pagingStrip(int safePage, int pageCount, boolean mapMode) {
-        ActionStrip.Builder strip = new ActionStrip.Builder();
-        int buttons = 0;
-        if (safePage > 0) {
-            strip.addAction(new Action.Builder()
-                    .setTitle("前へ")
-                    .setOnClickListener(() -> {
-                        DiagLog.log(getCarContext(), "car",
-                                "FavScreen paging 前へ from page=" + safePage);
-                        getScreenManager().pop();
-                    })
-                    .build());
-            buttons++;
-        }
-        if (safePage + 1 < pageCount) {
-            strip.addAction(new Action.Builder()
-                    .setTitle("次へ")
-                    .setOnClickListener(() -> {
-                        DiagLog.log(getCarContext(), "car",
-                                "FavScreen paging 次へ from page=" + safePage);
-                        getScreenManager().push(new FavScreen(getCarContext(),
-                                safePage + 1, category, fromCategories));
-                    })
-                    .build());
-            buttons++;
-        }
-        if (buttons < 2) {
-            strip.addAction(new Action.Builder()
-                    .setTitle("更新テスト")
-                    .setOnClickListener(() -> {
-                        DiagLog.log(getCarContext(), "car",
-                                "FavScreen open ProbeScreen page=" + safePage);
-                        getScreenManager().push(new ProbeScreen(getCarContext()));
-                    })
-                    .build());
-            buttons++;
-        }
-        if (buttons < 2) {
-            int limitType = mapMode
-                    ? ConstraintManager.CONTENT_LIMIT_TYPE_PLACE_LIST
-                    : ConstraintManager.CONTENT_LIMIT_TYPE_LIST;
-            strip.addAction(new Action.Builder()
-                    .setTitle("記録")
-                    .setOnClickListener(() -> CarToast.makeText(getCarContext(),
-                            DiagLog.recordMarker(getCarContext(),
-                                    "FavScreen(page=" + safePage + ")", limitType),
-                            CarToast.LENGTH_LONG).show())
-                    .build());
-        }
-        return strip.build();
+    /** Single custom-title action; paging is in rows (see CarPaging). */
+    private ActionStrip probeStrip() {
+        return new ActionStrip.Builder()
+                .addAction(new Action.Builder()
+                        .setTitle("更新テスト")
+                        .setOnClickListener(() -> {
+                            DiagLog.log(getCarContext(), "car",
+                                    "FavScreen open ProbeScreen page=" + page);
+                            getScreenManager().push(
+                                    new ProbeScreen(getCarContext()));
+                        })
+                        .build())
+                .build();
     }
 
     /** Provider / age / accuracy only; coordinates stay out of the log. */

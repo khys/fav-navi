@@ -14,6 +14,8 @@ CP="$AJAR:$OUT/car-app.jar:libs/lifecycle-common-jvm-2.8.7.jar"
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -cp "$CP" -d "$OUT" \
   app/src/main/java/io/github/khys/favnavi/FavPlace.java \
   app/src/main/java/io/github/khys/favnavi/CoordParser.java \
+  app/src/main/java/io/github/khys/favnavi/PlaceSearch.java \
+  app/src/main/java/io/github/khys/favnavi/CarPaging.java \
   app/src/main/java/io/github/khys/favnavi/ShortUrlResolver.java \
   app/src/main/java/io/github/khys/favnavi/PlaceStore.java \
   app/src/main/java/io/github/khys/favnavi/DiagLog.java \
